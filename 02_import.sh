@@ -81,14 +81,24 @@ print_info "解压备份文件..."
 rm -rf "$RESTORE_DIR"
 mkdir -p "$RESTORE_DIR"
 
-if tar -xzvf "$ARCHIVE_NAME" -C ~ 2>&1 | grep -q "claude_migration_backup"; then
+# 解压到临时目录，然后验证
+TEMP_EXTRACT="$HOME/claude_migration_backup_test_$$"
+mkdir -p "$TEMP_EXTRACT"
+
+if ! tar -xzf "$ARCHIVE_NAME" -C "$TEMP_EXTRACT" 2>&1; then
+    print_error "备份文件解压失败"
+    rm -rf "$TEMP_EXTRACT"
+    exit 1
+fi
+
+# 验证解压结果
+if [ -d "$TEMP_EXTRACT/claude_migration_backup" ]; then
     # 移动文件到临时目录
-    if [ -d "$HOME/claude_migration_backup" ]; then
-        mv "$HOME/claude_migration_backup"/* "$RESTORE_DIR/" 2>/dev/null || true
-        rm -rf "$HOME/claude_migration_backup"
-    fi
+    mv "$TEMP_EXTRACT/claude_migration_backup"/* "$RESTORE_DIR/" 2>/dev/null || true
+    rm -rf "$TEMP_EXTRACT"
 else
-    print_error "备份文件格式不正确"
+    print_error "备份文件格式不正确：未找到 claude_migration_backup 目录"
+    rm -rf "$TEMP_EXTRACT"
     exit 1
 fi
 

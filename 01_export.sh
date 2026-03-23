@@ -145,10 +145,10 @@ cat > "$BACKUP_DIR/manifest.json" <<EOF
 }
 EOF
 
-# 7. 打包
+# 7. 打包 - 创建在当前目录
 print_info "压缩打包..."
-cd ~
-tar -czvf "$ARCHIVE_NAME" -C ~ claude_migration_backup
+CURRENT_DIR="$(pwd)"
+tar -czf "$CURRENT_DIR/$ARCHIVE_NAME" -C ~ claude_migration_backup
 
 # 清理临时目录
 rm -rf "$BACKUP_DIR"
@@ -157,11 +157,11 @@ rm -rf "$BACKUP_DIR"
 echo ""
 print_success "导出完成!"
 echo ""
-echo "📦 备份文件: ~/$ARCHIVE_NAME"
+echo "📦 备份文件: $CURRENT_DIR/$ARCHIVE_NAME"
 echo ""
 echo "下一步操作:"
 echo "  1. 传输到新服务器:"
-echo "     scp ~/$ARCHIVE_NAME user@新服务器IP:~/"
+echo "     scp $CURRENT_DIR/$ARCHIVE_NAME user@新服务器IP:~/"
 echo ""
 echo "  2. 在新服务器运行:"
 echo "     chmod +x 02_import.sh"
