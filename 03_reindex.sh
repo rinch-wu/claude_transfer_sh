@@ -3,7 +3,11 @@
 # 03_reindex.sh - Claude Code 项目索引重建脚本
 #
 # 用途: 在 Server B（新服务器）重建项目索引
-# 用法: ./03_reindex.sh [path1] [path2] ...
+# 用法: ./03_reindex.sh [options] [path1] [path2] ...
+#
+# 选项:
+#   --scan, -s <dir>   扫描目录下的所有项目（递归搜索）
+#   --depth, -d <n>    递归深度（默认: 3）
 #
 # 说明:
 #   由于代码根目录发生变化，Claude 内部的项目 ID（基于路径哈希）也会改变
@@ -28,25 +32,94 @@ print_error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
 # 项目目录数组
 PROJECT_DIRS=()
+SCAN_DIRS=()
+SCAN_DEPTH=3
 
 # 显示帮助
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    echo "用法: $0 [path1] [path2] ..."
+    echo "用法: $0 [options] [path1] [path2] ..."
+    echo ""
+    echo "选项:"
+    echo "  --scan, -s <dir>    扫描目录下的所有有效项目"
+    echo "  --depth, -d <n>     递归深度（默认: 3）"
+    echo "  -h, --help          显示帮助信息"
     echo ""
     echo "参数:"
-    echo "  path1, path2 ...  项目根目录路径（可选）"
+    echo "  path1, path2 ...    项目根目录路径（可选）"
     echo ""
     echo "示例:"
     echo "  $0                                    # 交互模式"
     echo "  $0 \"/opt/code/my-project\"              # 指定单个项目"
-    echo "  $0 \"/path/a\" \"/path/b\" \"/path/c\"     # 指定多个项目"
+    echo "  $0 \"/path/a\" \"/path/b\"                # 指定多个项目"
+    echo "  $0 --scan \"/opt/code\"                  # 扫描目录下所有项目"
+    echo "  $0 -s \"/projects\" -d 5                 # 深度扫描"
     exit 0
 fi
 
 # 解析参数
-if [ $# -gt 0 ]; then
-    PROJECT_DIRS=("$@")
-else
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --scan|-s)
+            SCAN_DIRS+=("$2")
+            shift 2
+            ;;
+        --depth|-d)
+            SCAN_DEPTH="$2"
+            shift 2
+            ;;
+        -*)
+            print_error "未知选项: $1"
+            exit 1
+            ;;
+        *)
+            PROJECT_DIRS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+# 如果指定了扫描目录，查找所有项目
+if [ ${#SCAN_DIRS[@]} -gt 0 ]; then
+    print_info "扫描模式: 递归查找有效项目"
+    print_info "最大深度: $SCAN_DEPTH"
+
+    for scan_dir in "${SCAN_DIRS[@]}"; do
+        if [ ! -d "$scan_dir" ]; then
+            print_error "扫描目录不存在: $scan_dir"
+            continue
+        fi
+
+        print_info "扫描目录: $scan_dir"
+
+        # 查找所有有效项目
+        # 方法1: 查找 .git 目录
+        while IFS= read -r -d '' gitdir; do
+            proj_path=$(dirname "$gitdir")
+            # 检查是否已经添加（避免重复）
+            if [[ ! " ${PROJECT_DIRS[@]} " =~ " ${proj_path} " ]]; then
+                PROJECT_DIRS+=("$proj_path")
+                print_info "  发现: $proj_path (.git)"
+            fi
+        done < <(find "$scan_dir" -maxdepth "$SCAN_DEPTH" -name ".git" -type d -print0 2>/dev/null)
+
+        # 方法2: 查找项目配置文件
+        for pattern in "package.json" "Cargo.toml" "requirements.txt" "go.mod" "pyproject.toml" "pom.xml" "build.gradle"; do
+            while IFS= read -r -d '' config_file; do
+                proj_path=$(dirname "$config_file")
+                if [[ ! " ${PROJECT_DIRS[@]} " =~ " ${proj_path} " ]]; then
+                    PROJECT_DIRS+=("$proj_path")
+                    print_info "  发现: $proj_path ($pattern)"
+                fi
+            done < <(find "$scan_dir" -maxdepth "$SCAN_DEPTH" -name "$pattern" -type f -print0 2>/dev/null)
+        done
+    done
+
+    echo ""
+    print_info "共找到 ${#PROJECT_DIRS[@]} 个项目"
+fi
+
+# 如果没有指定项目且没有扫描，进入交互模式
+if [ ${#PROJECT_DIRS[@]} -eq 0 ] && [ ${#SCAN_DIRS[@]} -eq 0 ]; then
     print_info "开始重建项目索引..."
     print_warning "由于代码根目录发生变化，需要让 Claude 在新位置重新扫描文件"
     echo ""
@@ -54,6 +127,7 @@ else
     # 交互式输入
     echo "请输入新的项目根目录路径"
     echo "  - 多个路径用空格分隔"
+    echo "  - 或使用 --scan 选项扫描目录"
     echo "  - 直接回车跳过，稍后手动执行"
     echo ""
     echo "注意: 不要使用 $HOME/projects 这种父目录！"
@@ -77,6 +151,9 @@ if [ ${#PROJECT_DIRS[@]} -eq 0 ]; then
     echo ""
     echo "  方式 2: 运行本脚本并指定路径"
     echo "    ./03_reindex.sh \"/你的项目路径\""
+    echo ""
+    echo "  方式 3: 扫描目录下的所有项目"
+    echo "    ./03_reindex.sh --scan \"/你的项目目录\""
     echo ""
     print_info "稍后可以随时运行本脚本"
     exit 0
