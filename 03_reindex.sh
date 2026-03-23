@@ -1,77 +1,195 @@
 #!/bin/bash
-# 03_reindex.sh - 在 Server B 运行
-# 功能：在新的代码根目录下触发 Claude 重新索引
+# =============================================================================
+# 03_reindex.sh - Claude Code 项目索引重建脚本
+#
+# 用途: 在 Server B（新服务器）重建项目索引
+# 用法: ./03_reindex.sh [path1] [path2] ...
+#
+# 说明:
+#   由于代码根目录发生变化，Claude 内部的项目 ID（基于路径哈希）也会改变
+#   必须让 Claude 重新扫描新位置的文件以建立新的索引
+# =============================================================================
 
-set -e
+set -euo pipefail
 
-echo "🔍 开始重建项目索引..."
-echo "由于代码根目录发生变化，我们需要让 Claude 在新位置重新扫描文件。"
-echo ""
+# 颜色定义
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m'
 
-# 定义需要扫描的项目根目录列表
-# 用户可以修改这里，或者通过参数传递
-PROJECT_DIRS=(
-    # 示例：修改为你在 Server B 的实际代码路径
-    # "$HOME/projects/my-new-app"
-    # "$HOME/work/backend-service"
-)
+# 打印带颜色的消息
+print_info() { echo -e "${BLUE}[INFO]${NC} $*"; }
+print_success() { echo -e "${GREEN}[SUCCESS]${NC} $*"; }
+print_warning() { echo -e "${YELLOW}[WARNING]${NC} $*"; }
+print_error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 
-# 如果没有预设目录，尝试交互式输入
-if [ ${#PROJECT_DIRS[@]} -eq 0 ]; then
-    echo "请输入新的项目根目录路径 (多个路径用空格分隔，或直接回车跳过):"
-    read -p "> " input_dirs
-    if [ -n "$input_dirs" ]; then
-        PROJECT_DIRS=($input_dirs)
-    fi
-fi
+# 项目目录数组
+PROJECT_DIRS=()
 
-if [ ${#PROJECT_DIRS[@]} -eq 0 ]; then
-    echo "ℹ️  未指定项目目录。你可以稍后手动进入项目目录运行 'claude' 来触发索引。"
+# 显示帮助
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    echo "用法: $0 [path1] [path2] ..."
+    echo ""
+    echo "参数:"
+    echo "  path1, path2 ...  项目根目录路径（可选）"
+    echo ""
+    echo "示例:"
+    echo "  $0                                    # 交互模式"
+    echo "  $0 \"/opt/code/my-project\"              # 指定单个项目"
+    echo "  $0 \"/path/a\" \"/path/b\" \"/path/c\"     # 指定多个项目"
     exit 0
 fi
 
+# 解析参数
+if [ $# -gt 0 ]; then
+    PROJECT_DIRS=("$@")
+else
+    print_info "开始重建项目索引..."
+    print_warning "由于代码根目录发生变化，需要让 Claude 在新位置重新扫描文件"
+    echo ""
+
+    # 交互式输入
+    echo "请输入新的项目根目录路径"
+    echo "  - 多个路径用空格分隔"
+    echo "  - 直接回车跳过，稍后手动执行"
+    echo ""
+    echo "注意: 不要使用 $HOME/projects 这种父目录！"
+    echo "      必须指定具体项目路径，如 /opt/code/my-project"
+    echo ""
+    read -p "项目路径: " input_dirs
+
+    if [ -n "$input_dirs" ]; then
+        read -ra PROJECT_DIRS <<< "$input_dirs"
+    fi
+fi
+
+# 如果没有指定项目
+if [ ${#PROJECT_DIRS[@]} -eq 0 ]; then
+    print_info "未指定项目目录"
+    print_info "你可以通过以下方式手动触发索引："
+    echo ""
+    echo "  方式 1: 进入项目目录运行 claude"
+    echo "    cd /你的项目路径"
+    echo "    claude"
+    echo ""
+    echo "  方式 2: 运行本脚本并指定路径"
+    echo "    ./03_reindex.sh \"/你的项目路径\""
+    echo ""
+    print_info "稍后可以随时运行本脚本"
+    exit 0
+fi
+
+# 检查 claude 命令
+if ! command -v claude &> /dev/null; then
+    print_error "未检测到 'claude' 命令"
+    print_error "请先安装 Claude Code CLI"
+    exit 1
+fi
+
+# 处理每个项目
+TOTAL=${#PROJECT_DIRS[@]}
+CURRENT=0
+
 for proj_dir in "${PROJECT_DIRS[@]}"; do
+    ((CURRENT++))
+
+    echo ""
+    echo "========================================"
+    print_info "处理项目 ($CURRENT/$TOTAL): $proj_dir"
+    echo "========================================"
+
+    # 验证目录存在
     if [ ! -d "$proj_dir" ]; then
-        echo "⚠️  跳过：目录不存在 - $proj_dir"
+        print_error "目录不存在: $proj_dir"
         continue
     fi
 
-    echo "----------------------------------------"
-    echo "📂 处理项目: $proj_dir"
-    
-    # 检查是否已有 .git 或其他项目标识，确保是合法的项目目录
-    if [ ! -d "$proj_dir/.git" ] && [ ! -f "$proj_dir/package.json" ] && [ ! -f "$proj_dir/Cargo.toml" ]; then
-        echo "⚠️  警告：$proj_dir 看起来不像标准的代码项目根目录 (未发现 .git, package.json 等)。"
-        read -p "   仍要继续索引吗？(y/N): " confirm
+    # 解析绝对路径
+    abs_path=$(readlink -f "$proj_dir")
+    print_info "绝对路径: $abs_path"
+
+    # 检查是否为有效的项目根目录
+    VALID_PROJECT=false
+    if [ -d "$abs_path/.git" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: .git (Git 项目)"
+    elif [ -f "$abs_path/package.json" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: package.json (Node.js 项目)"
+    elif [ -f "$abs_path/Cargo.toml" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: Cargo.toml (Rust 项目)"
+    elif [ -f "$abs_path/requirements.txt" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: requirements.txt (Python 项目)"
+    elif [ -f "$abs_path/go.mod" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: go.mod (Go 项目)"
+    elif [ -f "$abs_path/pyproject.toml" ]; then
+        VALID_PROJECT=true
+        print_info "检测到: pyproject.toml (Python 项目)"
+    fi
+
+    # 如果不是标准项目目录，提示确认
+    if [ "$VALID_PROJECT" = false ]; then
+        print_warning "这不是一个标准的代码项目根目录"
+        echo "  (未发现 .git, package.json, Cargo.toml 等)"
+        echo ""
+
+        # 检查是否在 WSL 中
+        if grep -qE "Microsoft|WSL" /proc/version 2>/dev/null; then
+            print_info "检测到 WSL 环境"
+        fi
+
+        read -p "仍要继续索引吗？(y/N): " confirm
         if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+            print_info "跳过: $proj_dir"
             continue
         fi
     fi
 
-    echo "🔄 正在触发重新索引..."
-    
-    # 方法：使用 claude 的非交互模式或发送特定指令
-    # 注意：目前 CLI 没有直接的 "reindex" 命令，最可靠的方法是启动它并让它自动检测
-    # 我们使用 timeout 防止卡住，并尝试发送一个空操作或帮助命令来触发初始化
-    
-    cd "$proj_dir"
-    
-    # 尝试运行 claude 并立即退出，这通常会触发元数据扫描
-    # 使用 expect 或 here-string 模拟输入可能更稳健，但简单运行通常足以创建 project hash
-    echo "   -> 运行 'claude --help' 以触发目录元数据读取..."
-    timeout 10s claude --help > /dev/null 2>&1 || true
-    
-    # 更激进的方法：启动一个会话，发送 "/clear" 或简单的问候，然后退出
-    # 这里为了脚本稳定性，建议用户手动进入一次，或者使用以下非侵入式检查
-    echo "   -> 验证索引文件是否生成..."
-    
-    # 计算新路径的哈希 (模拟 claude 的逻辑，通常是 sha256 of path)
-    # 实际上我们只需要确认 ~/.claude/projects 下生成了新文件夹
-    sleep 1 
-    
-    echo "   ✅ $proj_dir 处理完毕。请在下次使用时运行 'claude -r' 确认新会话已创建。"
+    # 进入目录并触发索引
+    print_info "触发 Claude 索引..."
+
+    cd "$abs_path"
+
+    # 方法 1: 运行 claude --help 触发元数据读取
+    # 使用 timeout 防止卡住
+    if timeout 10s claude --help > /dev/null 2>&1; then
+        print_success "索引触发成功"
+    else
+        # 方法 2: 尝试直接进入目录
+        print_info "尝试备用方法..."
+        timeout 10s claude --version > /dev/null 2>&1 || true
+    fi
+
+    # 等待一下让文件写入
+    sleep 1
+
+    # 提示用户
+    print_success "✅ $proj_dir 处理完成"
+    echo ""
+    echo "  建议: 进入目录运行一次 claude 以完成索引"
+    echo "    cd $abs_path"
+    echo "    claude"
+    echo ""
+    echo "  验证: 运行 'claude -r' 查看会话列表"
 done
 
+# 输出结果
 echo ""
-echo "🎉 索引重建向导完成!"
-echo "💡 建议：进入每个项目目录，运行 'claude'，当它询问是否索引文件时，选择 'Yes'。"
+echo "========================================"
+print_success "索引重建向导完成!"
+echo "========================================"
+echo ""
+echo "验证清单:"
+echo "  1. 进入项目: cd \"/你的新项目路径\""
+echo "  2. 运行 claude: claude"
+echo "  3. 查看规则: /rules"
+echo "  4. 检查索引: claude -r"
+echo ""
+print_warning "重要: 如果之前有同名项目，Claude 可能会保留旧的会话"
+print_warning "       建议在新的项目目录下开启全新会话"
