@@ -34,6 +34,7 @@ print_error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
 PROJECT_DIRS=()
 SCAN_DIRS=()
 SCAN_DEPTH=3
+AUTO_YES=false
 
 # 显示帮助
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
@@ -41,8 +42,9 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     echo ""
     echo "选项:"
     echo "  --scan, -s <dir>    扫描目录下的所有有效项目"
-    echo "  --depth, -d <n>     递归深度（默认: 3）"
-    echo "  -h, --help          显示帮助信息"
+    echo "  --depth, -d <n>    递归深度（默认: 3）"
+    echo "  --yes, -y          自动确认所有提示"
+    echo "  -h, --help         显示帮助信息"
     echo ""
     echo "参数:"
     echo "  path1, path2 ...    项目根目录路径（可选）"
@@ -53,6 +55,7 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
     echo "  $0 \"/path/a\" \"/path/b\"                # 指定多个项目"
     echo "  $0 --scan \"/opt/code\"                  # 扫描目录下所有项目"
     echo "  $0 -s \"/projects\" -d 5                 # 深度扫描"
+    echo "  $0 -s \"/code\" -y                       # 扫描并自动确认"
     exit 0
 fi
 
@@ -66,6 +69,10 @@ while [[ $# -gt 0 ]]; do
         --depth|-d)
             SCAN_DEPTH="$2"
             shift 2
+            ;;
+        --yes|-y)
+            AUTO_YES=true
+            shift
             ;;
         -*)
             print_error "未知选项: $1"
@@ -116,6 +123,27 @@ if [ ${#SCAN_DIRS[@]} -gt 0 ]; then
 
     echo ""
     print_info "共找到 ${#PROJECT_DIRS[@]} 个项目"
+
+    # 如果没有找到项目，直接退出
+    if [ ${#PROJECT_DIRS[@]} -eq 0 ]; then
+        print_info "未找到任何项目"
+        exit 0
+    fi
+
+    # 如果没有使用 --yes，自动确认
+    if [ "$AUTO_YES" = false ]; then
+        echo ""
+        print_warning "以下步骤将为每个项目触发 Claude 索引..."
+        print_info "这会在每个项目目录中运行 'claude --help' 来建立项目 ID"
+        echo ""
+
+        read -p "是否立即开始索引这些项目？(Y/n): " confirm
+        if [[ "$confirm" =~ ^[Nn]$ ]]; then
+            print_info "已取消。稍后可以用以下命令手动索引："
+            echo "  ./03_reindex.sh ${PROJECT_DIRS[*]}"
+            exit 0
+        fi
+    fi
 fi
 
 # 如果没有指定项目且没有扫描，进入交互模式
@@ -171,7 +199,7 @@ TOTAL=${#PROJECT_DIRS[@]}
 CURRENT=0
 
 for proj_dir in "${PROJECT_DIRS[@]}"; do
-    ((CURRENT++))
+    CURRENT=$((CURRENT + 1))
 
     echo ""
     echo "========================================"
